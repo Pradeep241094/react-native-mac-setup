@@ -85,6 +85,14 @@ for pkg in "${BREW_PACKAGES[@]}"; do
   check_and_install $pkg $pkg
 done
 
+# Verify NVM installation specifically
+print_step "Verifying NVM installation"
+if [ -s "/opt/homebrew/opt/nvm/nvm.sh" ]; then
+  echo "✅ NVM installed via Homebrew at /opt/homebrew/opt/nvm/"
+else
+  echo "⚠️  NVM not found at expected Homebrew location"
+fi
+
 # Echo versions of installed dependencies
 print_step "🔍 Version Checks"
 echo "🧪 Java: $(java -version 2>&1 | head -n 1)"
@@ -94,7 +102,7 @@ echo "🧪 Python Path: $(which python3)"
 echo "🧪 Ruby: $(ruby --version)"
 echo "🧪 CocoaPods: $(pod --version)"
 echo "🧪 Yarn: $(yarn --version)"
-echo "🧪 NVM: $(nvm --version 2>/dev/null || echo 'not installed')"
+echo "🧪 NVM: $(nvm --version 2>/dev/null || echo 'not available in current session')"
 echo "🧪 Brew: $(brew --version | head -n 1)"
 
 # Android Studio (manual install)
@@ -157,19 +165,66 @@ fi
 # NVM setup
 print_step "Setting up NVM"
 mkdir -p ~/.nvm
+
+# Setup NVM paths for Homebrew installation
 if ! grep -q 'NVM_DIR' $ZSHRC; then
   cat <<EOF >> $ZSHRC
 # NVM Setup
 export NVM_DIR="\$HOME/.nvm"
-[ -s "\$NVM_DIR/nvm.sh" ] && \. "\$NVM_DIR/nvm.sh"
-[ -s "\$NVM_DIR/bash_completion" ] && \. "\$NVM_DIR/bash_completion"
+# Handle PREFIX conflict with Homebrew
+if [ -n "\$PREFIX" ]; then
+  _TEMP_PREFIX="\$PREFIX"
+  unset PREFIX
+fi
+[ -s "/opt/homebrew/opt/nvm/nvm.sh" ] && \. "/opt/homebrew/opt/nvm/nvm.sh"
+[ -s "/opt/homebrew/opt/nvm/etc/bash_completion.d/nvm" ] && \. "/opt/homebrew/opt/nvm/etc/bash_completion.d/nvm"
+# Restore PREFIX after NVM load
+if [ -n "\$_TEMP_PREFIX" ]; then
+  export PREFIX="\$_TEMP_PREFIX"
+  unset _TEMP_PREFIX
+fi
+EOF
+fi
+
+if ! grep -q 'NVM_DIR' $ZPROFILE; then
+  cat <<EOF >> $ZPROFILE
+# NVM Setup
+export NVM_DIR="\$HOME/.nvm"
+# Handle PREFIX conflict with Homebrew
+if [ -n "\$PREFIX" ]; then
+  _TEMP_PREFIX="\$PREFIX"
+  unset PREFIX
+fi
+[ -s "/opt/homebrew/opt/nvm/nvm.sh" ] && \. "/opt/homebrew/opt/nvm/nvm.sh"
+[ -s "/opt/homebrew/opt/nvm/etc/bash_completion.d/nvm" ] && \. "/opt/homebrew/opt/nvm/etc/bash_completion.d/nvm"
+# Restore PREFIX after NVM load
+if [ -n "\$_TEMP_PREFIX" ]; then
+  export PREFIX="\$_TEMP_PREFIX"
+  unset _TEMP_PREFIX
+fi
 EOF
 fi
 
 # Check existing Node.js installation
 print_step "Checking Node.js installation"
 export NVM_DIR="$HOME/.nvm"
-source "$NVM_DIR/nvm.sh" 2>/dev/null || true
+
+# Handle PREFIX conflict with NVM (common on Apple Silicon with Homebrew)
+if [ -n "$PREFIX" ]; then
+  echo "🔧 Temporarily unsetting PREFIX environment variable for NVM compatibility"
+  echo "   Original PREFIX: $PREFIX"
+  ORIGINAL_PREFIX="$PREFIX"
+  unset PREFIX
+fi
+
+# Try to load NVM from Homebrew location
+if [ -s "/opt/homebrew/opt/nvm/nvm.sh" ]; then
+  source "/opt/homebrew/opt/nvm/nvm.sh"
+elif [ -s "$NVM_DIR/nvm.sh" ]; then
+  source "$NVM_DIR/nvm.sh"
+else
+  echo "⚠️  NVM not found, will install Node.js directly via Homebrew"
+fi
 
 if command -v node &>/dev/null; then
   CURRENT_NODE_VERSION=$(node --version)
@@ -188,16 +243,35 @@ if command -v node &>/dev/null; then
       ;;
     2)
       echo "📦 Installing latest LTS Node.js version..."
-      nvm install --lts
-      nvm use --lts
-      echo "✅ Updated to Node.js $(node --version)"
+      if command -v nvm &>/dev/null; then
+        nvm install --lts
+        nvm use --lts
+        echo "✅ Updated to Node.js $(node --version)"
+      else
+        echo "⚠️  NVM not available, installing Node.js via Homebrew..."
+        brew install node
+        echo "✅ Installed Node.js $(node --version)"
+      fi
       ;;
   esac
 else
   echo "📦 Node.js not found. Installing latest LTS version..."
-  nvm install --lts
-  nvm use --lts
-  echo "✅ Installed Node.js $(node --version)"
+  if command -v nvm &>/dev/null; then
+    nvm install --lts
+    nvm use --lts
+    nvm alias default node
+    echo "✅ Installed Node.js $(node --version) via NVM"
+  else
+    echo "⚠️  NVM not available, installing Node.js via Homebrew..."
+    brew install node
+    echo "✅ Installed Node.js $(node --version) via Homebrew"
+  fi
+fi
+
+# Restore PREFIX if it was temporarily unset
+if [ -n "$ORIGINAL_PREFIX" ]; then
+  echo "🔧 Restoring PREFIX environment variable"
+  export PREFIX="$ORIGINAL_PREFIX"
 fi
 
 # Python PATH
@@ -229,15 +303,23 @@ fi
 print_step "Creating Node.js system symlinks"
 if command -v node &>/dev/null; then
   NODE_PATH=$(which node)
-  NPX_PATH=$(which npx)
+  NPX_PATH=$(which npx 2>/dev/null || echo "")
   
-  # Check if Node.js is installed via NVM
-  if [[ "$NODE_PATH" == *".nvm"* ]]; then
-    echo "📦 Node.js installed via NVM, creating system symlinks..."
+  echo "📍 Node.js found at: $NODE_PATH"
+  
+  # Check if Node.js is installed via NVM or needs symlinks
+  if [[ "$NODE_PATH" == *".nvm"* ]] || [[ "$NODE_PATH" == *"homebrew"* ]]; then
+    echo "📦 Creating system symlinks for Node.js..."
     sudo mkdir -p /usr/local/bin
     sudo ln -sf "$NODE_PATH" /usr/local/bin/node || true
-    sudo ln -sf "$NPX_PATH" /usr/local/bin/npx || true
-    echo "✅ Symlinks created: node -> $NODE_PATH"
+    
+    if [ -n "$NPX_PATH" ]; then
+      sudo ln -sf "$NPX_PATH" /usr/local/bin/npx || true
+      echo "✅ Symlinks created: node -> $NODE_PATH, npx -> $NPX_PATH"
+    else
+      echo "✅ Node symlink created: node -> $NODE_PATH"
+      echo "⚠️  npx not found, you may need to install it separately"
+    fi
   else
     echo "✅ Node.js already available system-wide at: $NODE_PATH"
   fi

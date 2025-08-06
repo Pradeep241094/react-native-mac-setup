@@ -125,7 +125,6 @@ The script will guide you through these remaining manual steps:
 
 3. **Create Android Virtual Device (AVD)**
    - Open Android Studio
-   - Use AVD Manager to create an emulator
 
 ### Step 5: Test Your Setup
 ```bash
